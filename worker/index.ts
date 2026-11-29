@@ -20,7 +20,6 @@ type RoomState =
 type SenderJoin = { type: 'join'; protocol: 'cd-transfer-v1'; role: 'sender'; receiverTokenHash: string; shareKey?: string };
 type ReceiverJoin = { type: 'join'; protocol: 'cd-transfer-v1'; role: 'receiver'; receiverToken: string };
 type Join = SenderJoin | ReceiverJoin;
-type PeerAttachment = { id: string; peers: string[]; messages: number };
 
 const MAX_JOIN_BYTES = 512;
 const MAX_RECORD_BYTES = 1024 * 1024;
@@ -32,19 +31,6 @@ const MAX_PEER_BUFFER_BYTES = 32 * 1024 * 1024;
 const JOIN_TIMEOUT_MS = 10 * 1000;
 const ROOM_LIFETIME_MS = 2 * 60 * 60 * 1000;
 const TOMBSTONE_MS = 5 * 60 * 1000;
-const MAX_SIGNAL_BYTES = 128 * 1024;
-const MAX_SIGNAL_MESSAGES = 512;
-
-function isPeerID(value: unknown): value is string {
-  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value);
-}
-
-function isPeerAttachment(value: unknown): value is PeerAttachment {
-  return !!value && typeof value === 'object'
-    && 'id' in value && isPeerID(value.id)
-    && 'peers' in value && Array.isArray(value.peers) && value.peers.every(isPeerID)
-    && 'messages' in value && typeof value.messages === 'number' && Number.isSafeInteger(value.messages) && value.messages >= 0;
-}
 
 function isBase64Url32(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
@@ -447,83 +433,6 @@ export class TransferRoom extends DurableObject<Env> {
   }
 }
 
-export class PeerSignal extends DurableObject<Env> {
-  async fetch(request: Request): Promise<Response> {
-    const url = new URL(request.url);
-    if (url.pathname === '/deliver' && request.method === 'POST') {
-      const body = await request.text();
-      const bodyBytes = new TextEncoder().encode(body).byteLength;
-      if (bodyBytes > MAX_SIGNAL_BYTES) return new Response('too large', { status: 413 });
-      const socket = this.ctx.getWebSockets().find((peer) => peer.readyState === WebSocket.OPEN && isPeerAttachment(peer.deserializeAttachment()));
-      if (!socket) return new Response('peer unavailable', { status: 404 });
-      if (socket.bufferedAmount + bodyBytes > MAX_PEER_BUFFER_BYTES) {
-        socket.close(4429, 'peer is too slow');
-        return new Response('peer is too slow', { status: 429 });
-      }
-      try { socket.send(body); } catch { return new Response('peer unavailable', { status: 404 }); }
-      return new Response(null, { status: 204 });
-    }
-    if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return new Response('websocket required', { status: 426 });
-    const id = request.headers.get('X-CD-Peer-ID');
-    if (!isPeerID(id)) return new Response('invalid peer id', { status: 400 });
-    const pair = new WebSocketPair();
-    const client = pair[0];
-    const server = pair[1];
-    this.ctx.acceptWebSocket(server);
-    if (this.ctx.getWebSockets().some((socket) => socket !== server && socket.readyState === WebSocket.OPEN)) {
-      server.send(JSON.stringify({ type: 'ID-TAKEN' }));
-      server.close(4409, 'peer id taken');
-      return new Response(null, { status: 101, webSocket: client });
-    }
-    server.serializeAttachment({ id, peers: [], messages: 0 } satisfies PeerAttachment);
-    server.send(JSON.stringify({ type: 'OPEN' }));
-    return new Response(null, { status: 101, webSocket: client });
-  }
-
-  async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    const attachment: unknown = socket.deserializeAttachment();
-    if (!isPeerAttachment(attachment) || typeof message !== 'string' || new TextEncoder().encode(message).byteLength > MAX_SIGNAL_BYTES) {
-      socket.close(4400, 'invalid signal');
-      return;
-    }
-    let value: unknown;
-    try { value = JSON.parse(message); } catch { socket.close(4400, 'invalid signal'); return; }
-    if (!value || typeof value !== 'object' || !('type' in value)) { socket.close(4400, 'invalid signal'); return; }
-    if (value.type === 'HEARTBEAT') return;
-    if (!['OFFER', 'ANSWER', 'CANDIDATE', 'LEAVE'].includes(String(value.type)) || !('dst' in value) || !isPeerID(value.dst)) {
-      socket.close(4400, 'invalid signal');
-      return;
-    }
-    attachment.messages += 1;
-    if (attachment.messages > MAX_SIGNAL_MESSAGES) { socket.close(4429, 'signal limit reached'); return; }
-    if (!attachment.peers.includes(value.dst)) attachment.peers = [...attachment.peers.slice(-7), value.dst];
-    socket.serializeAttachment(attachment);
-    const target = value.dst;
-    try {
-      const delivered = await this.env.PEERS.getByName(target).fetch('https://peer.internal/deliver', {
-        method: 'POST', body: JSON.stringify({ ...value, src: attachment.id }),
-      });
-      if (!delivered.ok) socket.send(JSON.stringify({ type: 'EXPIRE', src: target }));
-    } catch {
-      socket.send(JSON.stringify({ type: 'EXPIRE', src: target }));
-    }
-  }
-
-  async webSocketClose(socket: WebSocket): Promise<void> {
-    const attachment: unknown = socket.deserializeAttachment();
-    if (!isPeerAttachment(attachment)) return;
-    await Promise.all(attachment.peers.map(async (peer) => {
-      try {
-        await this.env.PEERS.getByName(peer).fetch('https://peer.internal/deliver', {
-          method: 'POST', body: JSON.stringify({ type: 'LEAVE', src: attachment.id }),
-        });
-      } catch { /* Peer cleanup is best effort. */ }
-    }));
-  }
-
-  async webSocketError(socket: WebSocket): Promise<void> { await this.webSocketClose(socket); }
-}
-
 // Short numeric share codes ("48291") map to a transfer capability
 // (transfer ID + master key) so a 5-digit code typed anywhere — terminal or
 // browser — resolves to the same relay room. Codes are random, expire after
@@ -688,29 +597,13 @@ export default {
     // Hash routing keeps every doc on one page, so extensionless paths
     // fall back to the design index.
     if (url.hostname === 'design.yash0.in') {
-      if (url.pathname.startsWith('/ws/') || url.pathname.startsWith('/api/') || url.pathname.startsWith('/peerjs/')) {
+      if (url.pathname.startsWith('/ws/') || url.pathname.startsWith('/api/')) {
         return new Response('not found', { status: 404 });
       }
       let assetPath = url.pathname.startsWith('/design/') ? url.pathname : `/design${url.pathname}`;
       if (assetPath.endsWith('/')) assetPath += 'index.html';
       else if (!assetPath.split('/').pop()?.includes('.')) assetPath = '/design/index.html';
       return env.ASSETS.fetch(new Request(new URL(assetPath, url.origin), request));
-    }
-    if (url.pathname === '/peerjs/peerjs') {
-      const id = url.searchParams.get('id');
-      if (!isPeerID(id) || url.searchParams.get('key') !== 'peerjs' || request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
-        return new Response('invalid signaling request', { status: 400 });
-      }
-      try {
-        const clientAddress = clientPrefix(request);
-        const { success } = await env.PEER_RATE_LIMITER.limit({ key: clientAddress });
-        if (!success) return new Response('connection rate limit reached', { status: 429 });
-        const headers = new Headers(request.headers);
-        headers.set('X-CD-Peer-ID', id);
-        return await env.PEERS.getByName(id).fetch(new Request(request, { headers }));
-      } catch {
-        return new Response('signaling temporarily unavailable', { status: 503 });
-      }
     }
     const pushMatch = /^\/api\/devices\/v1\/([A-Za-z0-9_-]{22})\/(push|push-target)$/.exec(url.pathname);
     if (pushMatch) {
@@ -760,7 +653,7 @@ export default {
         return new Response('relay temporarily unavailable', { status: 503 });
       }
     }
-    if (url.pathname.startsWith('/ws/') || url.pathname.startsWith('/api/') || url.pathname.startsWith('/peerjs/')) {
+    if (url.pathname.startsWith('/ws/') || url.pathname.startsWith('/api/')) {
       if (url.pathname === '/api/health' && request.method === 'GET') {
         return Response.json(
           { service: 'cd-agent-sharing', protocol: 'cd-transfer-v1', protocols: ['cd-transfer-v1', 'cd-transfer-v2'], status: 'ok' },

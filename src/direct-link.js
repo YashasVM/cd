@@ -1,5 +1,3 @@
-import { rawChunkBytes } from './raw-channel.js';
-
 // Direct path for relay transfers, browser side (see cmd/cdx/direct.go).
 // The sender offers WebRTC SDP inside its encrypted file offer; this page
 // answers with a signal record, trickles its ICE candidates, and the two
@@ -7,6 +5,12 @@ import { rawChunkBytes } from './raw-channel.js';
 // once it opens. Records are split into messages up to 64 KiB and rebuilt from
 // their plaintext header; both paths feed one merger that orders records by
 // sequence number and drops the second copy of any record.
+
+const MAX_RAW_CHUNK_BYTES = 256 * 1024;
+function rawChunkBytes(maxMessageSize) {
+  if (!Number.isFinite(maxMessageSize) || maxMessageSize <= 0) return MAX_RAW_CHUNK_BYTES;
+  return Math.max(1, Math.min(MAX_RAW_CHUNK_BYTES, Math.floor(maxMessageSize)));
+}
 
 const HEADER_BYTES = 12;
 const TAG_BYTES = 16;

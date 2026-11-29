@@ -24,7 +24,6 @@
     "verify:transports": "npm run build && node scripts/verify-transports.mjs",
     "verify:resume-auth": "npm run build && node scripts/verify-resume-auth.mjs",
     "verify:resume": "npm run build && node scripts/verify-resume.mjs",
-    "verify:browser-resume": "npm run build && node scripts/verify-browser-resume.mjs",
     "verify:devices": "node scripts/verify-devices.mjs",
     "verify:android": "node scripts/verify-android-transfer.mjs",
     "verify:device-push": "node scripts/verify-device-push.mjs",
@@ -43,7 +42,6 @@
   },
   "dependencies": {
     "jsqr": "1.4.0",
-    "peerjs": "1.5.5",
     "qrcode": "1.5.4"
   },
   "devDependencies": {

@@ -15,7 +15,6 @@ test('the direct-runtime frontend preserves the browser origin through its proxy
     await writeFile(bundle, `
 import { DurableObject } from 'cloudflare:workers';
 export class TransferRoom extends DurableObject {}
-export class PeerSignal extends DurableObject {}
 export class CodeDirectory extends DurableObject {}
 export class DeviceRoom extends DurableObject {}
 export default {fetch(request) {

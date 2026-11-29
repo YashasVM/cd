@@ -21,7 +21,6 @@
       "durable_objects": {
         "bindings": [
           { "name": "TRANSFERS", "class_name": "TransferRoom" },
-          { "name": "PEERS", "class_name": "PeerSignal" },
           { "name": "CODES", "class_name": "CodeDirectory" },
           { "name": "DEVICES", "class_name": "DeviceRoom" }
         ]
@@ -45,9 +44,8 @@
   "durable_objects": {
     "bindings": [
       { "name": "TRANSFERS", "class_name": "TransferRoom" },
-      { "name": "PEERS", "class_name": "PeerSignal" },
       { "name": "CODES", "class_name": "CodeDirectory" },
-          { "name": "DEVICES", "class_name": "DeviceRoom" }
+      { "name": "DEVICES", "class_name": "DeviceRoom" }
     ]
   },
   "ratelimits": [
@@ -70,7 +68,8 @@
     { "tag": "v3", "new_sqlite_classes": ["CodeDirectory"] },
     { "tag": "v4", "new_sqlite_classes": ["DeviceRoom"] },
     { "tag": "v5", "new_sqlite_classes": ["AccountRoom"] },
-    { "tag": "v6", "deleted_classes": ["AccountRoom"] }
+    { "tag": "v6", "deleted_classes": ["AccountRoom"] },
+    { "tag": "v7", "deleted_classes": ["PeerSignal"] }
   ],
   "assets": {
     "directory": "./dist",
@@ -79,7 +78,7 @@
     // Root-level entries let the Worker remap design.yash0.in requests
     // (/, /docs.json, /app.js, /style.css) into /design/*. All other
     // asset requests keep the default asset-first behavior.
-    "run_worker_first": ["/ws/*", "/api/*", "/peerjs/*", "/", "/docs.json", "/app.js", "/style.css"]
+    "run_worker_first": ["/ws/*", "/api/*", "/", "/docs.json", "/app.js", "/style.css"]
   },
   "observability": {
     "enabled": true,

@@ -6,21 +6,19 @@ interface __BaseEnv_Env {
 	PEER_RATE_LIMITER: RateLimit;
 	ASSETS: Fetcher;
 	TRANSFERS: DurableObjectNamespace<import("./worker/index").TransferRoom>;
-	PEERS: DurableObjectNamespace<import("./worker/index").PeerSignal>;
 	CODES: DurableObjectNamespace<import("./worker/index").CodeDirectory>;
 	DEVICES: DurableObjectNamespace<import("./worker/index").DeviceRoom>;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {
 		mainModule: typeof import("./worker/index");
-		durableNamespaces: "TransferRoom" | "PeerSignal" | "CodeDirectory" | "DeviceRoom";
+		durableNamespaces: "TransferRoom" | "CodeDirectory" | "DeviceRoom";
 	}
 	interface TestEnv {
 		CONNECTION_RATE_LIMITER: RateLimit;
 		PEER_RATE_LIMITER: RateLimit;
 		ASSETS: Fetcher;
 		TRANSFERS: DurableObjectNamespace<import("./worker/index").TransferRoom>;
-		PEERS: DurableObjectNamespace<import("./worker/index").PeerSignal>;
 		CODES: DurableObjectNamespace<import("./worker/index").CodeDirectory>;
 		DEVICES: DurableObjectNamespace<import("./worker/index").DeviceRoom>;
 	}

@@ -37,7 +37,7 @@ test('benchmark worker has isolated rate namespaces and no deployment routes', a
   assert.equal(config.main, '../worker/index.ts');
   assert.deepEqual(config.ratelimits.map(binding => binding.namespace_id), ['9237491', '9237492']);
   assert.ok(config.ratelimits.every(binding => binding.simple.limit >= 100000));
-  assert.deepEqual(config.durable_objects.bindings.map(binding => binding.name), ['TRANSFERS', 'PEERS', 'CODES', 'DEVICES']);
+  assert.deepEqual(config.durable_objects.bindings.map(binding => binding.name), ['TRANSFERS', 'CODES', 'DEVICES']);
 });
 
 test('input manifests preserve filenames, empty directories and every file hash', async () => {

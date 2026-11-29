@@ -36,7 +36,6 @@ try {
     collect(worker.stdout);
     collect(worker.stderr);
     await waitForHealth(`http://127.0.0.1:${port}/api/health`, worker);
-    await verifyPeerSignaling(port);
     const missing = await runCapture(executable, ['send', join(work, 'missing.bin')]);
     assert.equal(missing.code, 1);
     assert.equal(missing.stdout, '');
@@ -125,7 +124,6 @@ try {
   console.log(`sender ${direct ? 'carried encrypted records directly' : 'finished on the relay'}: ${reports[0].directBytes} direct, ${reports[0].relayBytes} relay bytes`);
   assert.deepEqual(Uint8Array.from(received), source);
   await verifyFolderBundle(context);
-  if (!hosted) await verifyPeerRegistrationBurst(port);
   console.log(`verified ${received.byteLength} exact bytes through CLI, Worker, encryption, flow control, and receiver`);
 } finally {
   await browser?.close();
@@ -205,46 +203,6 @@ async function findChromium() {
     } catch {}
   }
   throw new Error('Chromium was not found; set CHROMIUM_PATH to run the browser transfer check');
-}
-
-async function verifyPeerSignaling(port) {
-  const senderID = 'cd-EEEEEEEEEEEEEEEEEEEEEE';
-  const receiverID = 'cd-r-FFFFFFFFFFFFFFFFFFFFFF';
-  const urlFor = (id) => `ws://127.0.0.1:${port}/peerjs/peerjs?key=peerjs&id=${id}&token=test&version=1.5.5`;
-  const sender = await connectPeer(urlFor(senderID));
-  const receiver = await connectPeer(urlFor(receiverID));
-  const offer = { type: 'OFFER', src: 'forged-sender', dst: senderID, payload: { connectionId: 'dc_test', type: 'data' } };
-  receiver.send(JSON.stringify(offer));
-  assert.deepEqual(await nextJSON(sender), { ...offer, src: receiverID });
-
-  const duplicate = new WebSocket(urlFor(senderID));
-  assert.deepEqual(await nextJSON(duplicate), { type: 'ID-TAKEN' });
-
-  const leave = nextJSON(sender);
-  receiver.close(1000, 'test complete');
-  assert.deepEqual(await leave, { type: 'LEAVE', src: receiverID });
-  sender.close(1000, 'test complete');
-
-  for (const [index, invalid] of [null, [], 42, 'signal', {}, { type: 'OFFER', dst: '../bad' }].entries()) {
-    await expectClose(urlFor(`invalid-${index}`), invalid, 4400);
-  }
-}
-
-async function verifyPeerRegistrationBurst(port) {
-  // Both endpoints can share one public IP. Repeated quick handoffs must not
-  // exhaust the signaling allowance while the stricter relay guard stays put.
-  for (let index = 0; index < 40; index += 1) {
-    const id = `burst-${index}`;
-    const socket = await connectPeer(`ws://127.0.0.1:${port}/peerjs/peerjs?key=peerjs&id=${id}&token=test&version=1.5.5`);
-    socket.close(1000, 'test complete');
-  }
-  console.log('verified 40 signaling registrations from one IP');
-}
-
-async function connectPeer(url) {
-  const socket = new WebSocket(url);
-  assert.deepEqual(await nextJSON(socket), { type: 'OPEN' });
-  return socket;
 }
 
 function nextJSON(socket) {

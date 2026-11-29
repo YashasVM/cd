@@ -97,9 +97,7 @@ try {
   assert.equal((await post(rogue, '192.0.2.2', { Origin: 'null' })).status, 403);
   assert.equal((await post(rogue, '192.0.2.2', { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
   assert.equal((await request('/api/codes', '192.0.2.2', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: 'x'.repeat(257) })).status, 413);
-  for (const path of [`/ws/v1/${rogue.transferId}`, '/peerjs/peerjs?id=test&key=peerjs']) {
-    assert.equal((await request(path, '192.0.2.3', { headers: { Upgrade: 'websocket', Origin: 'https://attacker.invalid' } })).status, 403);
-  }
+  assert.equal((await request(`/ws/v1/${rogue.transferId}`, '192.0.2.3', { headers: { Upgrade: 'websocket', Origin: 'https://attacker.invalid' } })).status, 403);
   console.log('PASS nonexistent rooms, content type, bounded body, opaque/cross-site Origin and relay/signaling upgrades');
 
   // All spellings and mapped IPv4 addresses must debit the same object.

@@ -11,7 +11,7 @@ async function frontend(upstreamBase){
  const target=req=>{const url=new URL(req.url,'http://localhost');return {protocol:upstream.protocol,hostname:upstream.hostname,port:upstream.port,path:url.pathname+url.search}};
  const proxy=createServer(async(req,res)=>{
   const pathname=new URL(req.url,'http://localhost').pathname;
-  if(/^\/(api|ws|peerjs)\//.test(pathname)){
+  if(/^\/(api|ws)\//.test(pathname)){
    const outgoing=httpRequest({...target(req),method:req.method,headers:req.headers},incoming=>{res.writeHead(incoming.statusCode,incoming.headers);incoming.pipe(res)});
    outgoing.on('error',()=>res.destroy());req.pipe(outgoing);return;
   }
@@ -45,7 +45,7 @@ export async function startDirectRuntime(bundle,{compression=true,assets=false,s
   compatibilityFlags:compression?[]:['no_web_socket_compression'],
   bindings:streaming?{CD_RELAY_STREAMING:'1'}:{},
   unsafeDirectSockets:[{entrypoint:'default',host:'127.0.0.1',port:0}],
-  durableObjects:Object.fromEntries(Object.entries({TRANSFERS:'TransferRoom',PEERS:'PeerSignal',CODES:'CodeDirectory',DEVICES:'DeviceRoom'}).map(([binding,className])=>[binding,{className,useSQLite:true}])),
+  durableObjects:Object.fromEntries(Object.entries({TRANSFERS:'TransferRoom',CODES:'CodeDirectory',DEVICES:'DeviceRoom'}).map(([binding,className])=>[binding,{className,useSQLite:true}])),
   ratelimits:Object.fromEntries(['CONNECTION_RATE_LIMITER','PEER_RATE_LIMITER'].map((name,index)=>[name,{namespace_id:String(9237491+index),simple:{limit:1000000,period:60}}]))
  }));
  let server,timer;
