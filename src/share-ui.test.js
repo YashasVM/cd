@@ -9,7 +9,8 @@ import {
   encodeBase64Url,
   parseInvitation
 } from './agent-protocol.js';
-import { formatEta, formatCountdown, mountRelayReceiver } from './share.js';
+import { formatEta, formatCountdown, mountRelayReceiver, resumeReceiverHooks } from './share.js';
+import { encodeChunk } from './chunk-compression.js';
 
 // A tiny DOM double for the relay receiver panel. `mountRelayReceiver`
 // renders PANEL_HTML into `container.innerHTML` and looks elements up with
@@ -178,6 +179,17 @@ async function waitFor(predicate, message, timeoutMs = 5000) {
   }
 }
 
+test('resumable receiver reports a numeric percentage to the relay UI', () => {
+  const progress = [];
+  const hooks = resumeReceiverHooks({ onProgress: (...args) => progress.push(args) });
+
+  hooks.onProgress(3, 8, { writtenBytes: 3, resumedBytes: 2 });
+  hooks.onProgress(8, 8, { writtenBytes: 8 });
+  hooks.onProgress(0, 0, { writtenBytes: 0 });
+
+  assert.deepEqual(progress, [[3, 8, 37.5], [8, 8, 100], [0, 0, 100]]);
+});
+
 test('formatEta renders sub-minute, minute, and hour durations', () => {
   assert.equal(formatEta(NaN), '');
   assert.equal(formatEta(Infinity), '');
@@ -241,6 +253,29 @@ test('mountRelayReceiver paints progress and omits the "left" suffix at 100%', a
   assert.ok(!container.elements.progressCopy.textContent.includes('left'), '100% must not carry a "left" suffix');
   assert.equal(container.elements.status.textContent, 'Verifying file…');
 
+  stop();
+});
+
+test('a negotiated compressed chunk advances progress by its decoded size', async t => {
+  const { shareUrl, invitation, getSocket } = setupReceiver(t);
+  const sender = await createSealer(invitation, SENDER_DIRECTION);
+  const payload = new Uint8Array(64 * 1024).fill(65);
+  const states = [];
+  let received;
+  const stop = mountRelayReceiver(new FakeContainer(), shareUrl, {
+    autoReceive: true,
+    hooks: {
+      onState: state => states.push(state),
+      onProgress: bytes => { received = bytes; }
+    }
+  });
+  await waitFor(() => getSocket()?.sent.length, 'receiver never joined');
+  const offer = { name: 'log.txt', mediaType: 'text/plain', size: String(payload.length),
+    chunkSize: 262144, maxChunkSize: 786432, compression: 'deflate-v1' };
+  getSocket().message(await sender.seal(KIND_OFFER, new TextEncoder().encode(JSON.stringify(offer))));
+  await waitFor(() => states.includes('transferring'), 'receiver never accepted');
+  getSocket().message(await sender.seal(KIND_CHUNK, await encodeChunk(payload)));
+  await waitFor(() => received === BigInt(payload.length), 'receiver did not count decoded bytes');
   stop();
 });
 

@@ -20,9 +20,12 @@ test('deadline retains earlier rows and the child final report', async () => {
       writeFileSync(process.argv[1], JSON.stringify({ rows }));
       process.exit(1);
     });
+    process.on('message', message => {
+      if (message === 'interrupt') process.emit('SIGTERM');
+    });
     setInterval(() => {}, 1000);
     console.log('ready');
-  `, path], { stdio: ['ignore', 'pipe', 'pipe'] });
+  `, path], { stdio: process.platform === 'win32' ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe'] });
   const done = once(child, 'close').then(([code]) => code);
   try {
     await once(child.stdout, 'data');

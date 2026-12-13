@@ -17,7 +17,8 @@ import { isShortCode } from './agent-code.js';
 import { fileSource, rechunk } from './zip-bundle.js';
 import { createRecordMerger, offerDirect, DIRECT_BUFFER_BYTES } from './direct-link.js';
 import { createSendWindow } from './send-window.js';
-import { CHUNK_SIZE, LARGE_CHUNK_SIZE, acceptedSendChunkSize } from './transfer-limits.js';
+import { CHUNK_SIZE, LARGE_CHUNK_SIZE, COMPRESSION, acceptedTransfer } from './transfer-limits.js';
+import { encodeChunk, supportsCompression } from './chunk-compression.js';
 
 // Browser relay sender: mints a numeric share code plus a share link and
 // streams one byte source with the same encrypted records `cdx send` uses,
@@ -357,17 +358,26 @@ export function startRelaySend(source, hooks = {}, { sharing = 'numeric' } = {})
 
     onState('connecting');
     onStatus('Receiver connected. Waiting for them to accept...');
+    // Sample only single files. Already compressed inputs keep the original
+    // unframed fast path, even when both endpoints support DEFLATE.
+    const offerCompression = source.file && source.size >= 16384 && supportsCompression() &&
+      (await encodeChunk(new Uint8Array(await source.file.slice(0, 16384).arrayBuffer())))[0] === 1;
     await send(KIND_OFFER, encoder.encode(JSON.stringify({
       name: source.name,
       mediaType: source.type || 'application/octet-stream',
       size: String(source.size),
       chunkSize: CHUNK_SIZE,
       maxChunkSize: LARGE_CHUNK_SIZE,
+      ...(offerCompression ? { compression: COMPRESSION } : {}),
       ...(source.bundle ? { bundle: true, files: source.files } : {}),
       ...(direct ? { direct: { sdp: direct.sdp } } : {})
     })));
     const acceptance = await waitForRecord(opener, [KIND_ACCEPT], CONSENT_WAIT_MS, 'The receiver did not accept within 10 minutes.');
-    const chunkSize = acceptedSendChunkSize(acceptance.plaintext);
+    const { chunkSize, compression } = acceptedTransfer(acceptance.plaintext, offerCompression);
+    if (compression) {
+      stats.compression = compression;
+      stats.encodedBytes = 0;
+    }
     releaseRetained(0n);
 
     onState('transferring');
@@ -376,8 +386,10 @@ export function startRelaySend(source, hooks = {}, { sharing = 'numeric' } = {})
     let sent = 0n;
     let acknowledged = 0n;
     let chunks = 0;
-    // Two negotiated chunks must fit before the receiver's 1 MiB ACK.
-    windowController = createSendWindow({ minBytes: Math.max(1024 * 1024, 2 * chunkSize) });
+    // Start WebRTC with one ACK interval to avoid bursting into a new SCTP
+    // channel. Two large records must still fit before the receiver's 1 MiB ACK.
+    const minBytes = Math.max(1024 * 1024, 2 * chunkSize);
+    windowController = createSendWindow({ minBytes, initialBytes: direct && !compression ? minBytes : 4 * 1024 * 1024 });
     onProgress(0, source.size);
     const awaitAck = async () => {
       const { plaintext } = await waitForRecord(opener, [KIND_ACK], TRANSFER_IDLE_MS, 'The transfer stalled: no progress for 90 seconds.');
@@ -410,7 +422,7 @@ export function startRelaySend(source, hooks = {}, { sharing = 'numeric' } = {})
       for await (const chunk of source.bundle ? rechunk(source.stream(), chunkSize) : source.stream()) {
         // Browser WebSockets perform better with the original frame size.
         // The negotiated value is an upper bound, including after an upgrade.
-        const size = direct?.open ? chunkSize : Math.min(CHUNK_SIZE, chunkSize);
+        const size = direct?.open || compression ? chunkSize : Math.min(CHUNK_SIZE, chunkSize);
         for (let offset = 0; offset < chunk.byteLength; offset += size) yield chunk.subarray(offset, offset + size);
       }
     };
@@ -418,6 +430,9 @@ export function startRelaySend(source, hooks = {}, { sharing = 'numeric' } = {})
       try {
         for await (const chunk of wireChunks()) {
           if (sent + BigInt(chunk.byteLength) > total) throw new RelaySendError('A file changed while it was being sent.');
+          // Prepare at most one record while earlier writes are in flight.
+          // Flow control and ACKs always count original file bytes.
+          const payload = compression ? await encodeChunk(chunk) : chunk;
           while (!windowController.canSend(chunk.byteLength)) {
             if (cancelled || closedError) throw closedError || new RelaySendError('Transfer canceled.');
             await progressChanged;
@@ -426,7 +441,8 @@ export function startRelaySend(source, hooks = {}, { sharing = 'numeric' } = {})
           sent += BigInt(chunk.byteLength);
           chunks += 1;
           windowController.sent(sent);
-          await send(KIND_CHUNK, chunk, sent);
+          if (compression) stats.encodedBytes += payload.byteLength;
+          await send(KIND_CHUNK, payload, sent);
         }
         if (sent !== total) throw new RelaySendError('A file changed while it was being sent.');
       } catch (error) {

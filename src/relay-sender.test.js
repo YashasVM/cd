@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { startRelaySend } from './relay-sender.js';
-import { createZipBundle } from './zip-bundle.js';
+import { createZipBundle, fileSource } from './zip-bundle.js';
+import { decodeChunk } from './chunk-compression.js';
 import { createRecordAssembler, createRecordMerger } from './direct-link.js';
 import { createOpener, createSealer, decodeBase64Url, KIND_ACCEPT, KIND_ACK, KIND_COMPLETE, KIND_OFFER, KIND_CHUNK, KIND_END, KIND_SIGNAL, SENDER_DIRECTION, RECEIVER_DIRECTION } from './agent-protocol.js';
 
-function setup(t, payload, { largeChunks = false, directCandidate = null, privateMode = false } = {}) {
+function setup(t, payload, { largeChunks = false, directCandidate = null, privateMode = false, compression = false } = {}) {
   let instance;
   const installed = ['window', 'WebSocket', 'RTCPeerConnection'].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
   const events = new EventTarget();
@@ -43,12 +44,15 @@ function setup(t, payload, { largeChunks = false, directCandidate = null, privat
         const { kind, plaintext } = await this.opener.open(data);
         if (kind === KIND_OFFER) {
           const offer = JSON.parse(new TextDecoder().decode(plaintext));
-          const selection = largeChunks ? new TextEncoder().encode(JSON.stringify({ chunkSize: offer.maxChunkSize })) : new Uint8Array();
+          this.offer = offer;
+          const selection = largeChunks ? new TextEncoder().encode(JSON.stringify({
+            chunkSize: offer.maxChunkSize, compression: compression ? offer.compression : undefined
+          })) : new Uint8Array();
           if (directCandidate) this.message(await this.sealer.seal(KIND_SIGNAL, new TextEncoder().encode(JSON.stringify({ sdp: 'answer' }))));
           this.message(await this.sealer.seal(KIND_ACCEPT, selection)); return;
         }
         if (kind === KIND_CHUNK) {
-          this.received.push(plaintext);
+          this.received.push(compression ? await decodeChunk(plaintext, this.offer.maxChunkSize) : plaintext);
           if (directCandidate && this.directChunks && !this.candidateSent) {
             this.candidateSent = true;
             this.message(await this.sealer.seal(KIND_SIGNAL, new TextEncoder().encode(JSON.stringify({ candidate: directCandidate }))));
@@ -121,11 +125,29 @@ test('direct transfer accepts an encrypted ICE candidate after switching', { tim
   const payload = new Uint8Array(2 * 1024 * 1024).map((_, index) => index % 251);
   const candidate = { candidate: 'candidate:late 1 UDP 123 192.0.2.1 12345 typ host', sdpMid: '0', sdpMLineIndex: 0 };
   const socket = setup(t, payload, { directCandidate: candidate });
-  await startRelaySend(source(payload)).done;
+  let initialWindow;
+  await startRelaySend(source(payload), { onTransport: stats => { initialWindow ??= stats.window?.size; } }).done;
+  assert.equal(initialWindow, 1024 * 1024);
   assert.ok(socket().directChunks > 0);
   assert.deepEqual(socket().peer.candidates, [candidate]);
   assert.deepEqual(Buffer.concat(socket().received.map(chunk => Buffer.from(chunk))), Buffer.from(payload));
 });
+
+for (const compression of [true, false]) {
+  test(`compressible files preserve original ACK counts with compression=${compression}`, { timeout: 5000 }, async t => {
+    const payload = Buffer.alloc(5 * 1024 * 1024 + 71, 'log line\n');
+    const socket = setup(t, payload, { largeChunks: true, compression });
+    let stats;
+    await startRelaySend(fileSource(new File([payload], 'logs.txt')), {
+      onTransport: snapshot => { stats = snapshot; }
+    }).done;
+    assert.equal(socket().offer.compression, 'deflate-v1');
+    assert.deepEqual(Buffer.concat(socket().received), payload);
+    assert.equal(socket().acknowledged, payload.length);
+    if (compression) assert.ok(stats.relayBytes < payload.length / 10);
+    else assert.ok(stats.relayBytes >= payload.length);
+  });
+}
 
 test('bundled source fragments retain exact archive bytes through negotiated relay records', async (t) => {
   const bundle = createZipBundle([new File([new Uint8Array(3 * 1024 * 1024 + 17).fill(71)], 'part.bin')]);

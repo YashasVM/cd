@@ -88,6 +88,7 @@ export class ResumeRoomProtocol {
     return { prefix: current.prefix, expiresAt: current.expiresAt };
   }
   private async admit(socket:WebSocket,p:Pending,j:any,state:ResumeState){
+    if(p.expiresAt<=Date.now()){this.reject(socket,4408,'join expired');return;}
     if(j?.type!=='join'||j.protocol!=='cd-transfer-v2'||!['sender','receiver'].includes(j.role)){this.reject(socket,4406,'invalid protocol join');return;}
     if(j.role==='sender'){
       if(!is32(j.senderToken)||!is32(j.sessionNonce)||!is32(j.nonceProof)){this.reject(socket,4406,'invalid sender join');return;}

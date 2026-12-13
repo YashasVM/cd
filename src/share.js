@@ -18,7 +18,8 @@ import {
 import { createSink as createDownloadSink, createStageSink, downloadUrlFor } from './sink.js';
 import { downloadNames, readBundle } from './zip-unbundle.js';
 import { answerDirect, createRecordMerger, parseDirectOffer, DIRECT_BUFFER_BYTES } from './direct-link.js';
-import { selectReceiveChunkSize } from './transfer-limits.js';
+import { COMPRESSION, selectReceiveChunkSize } from './transfer-limits.js';
+import { decodeChunk, supportsCompression } from './chunk-compression.js';
 
 const ACK_INTERVAL = 1024n * 1024n;
 // Match the relay's 32 MiB peer buffer: queue more undecrypted/unwritten
@@ -96,7 +97,8 @@ function parseOffer(plaintext) {
   // A bundle is several files sent as one zip; it is unpacked on arrival.
   const bundle = value.bundle === true;
   const files = bundle && Number.isSafeInteger(value.files) && value.files > 0 ? value.files : 0;
-  return { name, mediaType, size: byteSize, chunkSize: selectedChunkSize, baseChunkSize: chunkSize, bundle, files, directSdp: parseDirectOffer(value) };
+  const compression = value.compression === COMPRESSION && supportsCompression() ? COMPRESSION : undefined;
+  return { name, mediaType, size: byteSize, chunkSize: selectedChunkSize, baseChunkSize: chunkSize, compression, bundle, files, directSdp: parseDirectOffer(value) };
 }
 
 function encodeCounts(chunks, bytes) {
@@ -111,6 +113,24 @@ function decodeCounts(value) {
   if (value.byteLength !== 12) throw new Error('The sender sent invalid completion details.');
   const view = new DataView(value.buffer, value.byteOffset, value.byteLength);
   return { chunks: view.getUint32(0), bytes: view.getBigUint64(4) };
+}
+
+export function resumeReceiverHooks(hooks) {
+  return {
+    ...hooks,
+    onProgress(received, total) {
+      const percent = total === 0 ? 100 : Math.min(received * 100 / total, 100);
+      hooks.onProgress?.(received, total, percent);
+    },
+    onComplete() {
+      hooks.onState?.('complete');
+      hooks.onComplete?.();
+    },
+    onError(error) {
+      hooks.onState?.('failed');
+      hooks.onError?.(error);
+    }
+  };
 }
 
 // Renders the relay receiver into `container` and starts receiving the
@@ -128,7 +148,7 @@ export function mountRelayReceiver(container, shareUrl, { autoReceive = false, h
       const secrets = createResumeKV(db, 'secrets');
       await cleanExpiredResumeRecords({ checkpoints, secrets, storage: navigator.storage });
       if (stopped) return;
-      active = mountResumableReceiver(container, shareUrl, { checkpoints, secrets, hooks: { ...hooks, onComplete() { hooks.onState?.('complete'); hooks.onComplete?.(); }, onError(error) { hooks.onState?.('failed'); hooks.onError?.(error); } } });
+      active = mountResumableReceiver(container, shareUrl, { checkpoints, secrets, hooks: resumeReceiverHooks(hooks) });
       active.done.catch(() => {});
     })().catch((error) => {
       container.classList.add('share-panel');
@@ -483,14 +503,16 @@ export function mountRelayReceiver(container, shareUrl, { autoReceive = false, h
         state = 'receiving';
         hooks.onState?.('transferring');
         renderProgress(0n, offer.size, true);
-        await send(KIND_ACCEPT, offer.chunkSize === offer.baseChunkSize ? new Uint8Array() : new TextEncoder().encode(JSON.stringify({ chunkSize: offer.chunkSize })));
+        const selection = { chunkSize: offer.chunkSize, compression: offer.compression };
+        await send(KIND_ACCEPT, !offer.compression && offer.chunkSize === offer.baseChunkSize ? new Uint8Array() : new TextEncoder().encode(JSON.stringify(selection)));
         return;
       }
       if (state === 'receiving' && kind === KIND_CHUNK) {
-        if (plaintext.byteLength === 0 || plaintext.byteLength > offer.chunkSize) throw new Error('The sender exceeded the agreed chunk size.');
-        if (received + BigInt(plaintext.byteLength) > offer.size) throw new Error('The sender sent more data than promised.');
-        await sink.write(plaintext);
-        received += BigInt(plaintext.byteLength);
+        const chunk = offer.compression ? await decodeChunk(plaintext, offer.chunkSize) : plaintext;
+        if (chunk.byteLength === 0 || chunk.byteLength > offer.chunkSize) throw new Error('The sender exceeded the agreed chunk size.');
+        if (received + BigInt(chunk.byteLength) > offer.size) throw new Error('The sender sent more data than promised.');
+        await sink.write(chunk);
+        received += BigInt(chunk.byteLength);
         chunks += 1;
         renderProgress(received, offer.size);
         if (received - acknowledged >= ACK_INTERVAL || received === offer.size) {

@@ -14,6 +14,9 @@ const mib = Number(process.env.CD_FRESH_MIB ?? 600);
 const runs = Number(process.env.CD_FRESH_RUNS ?? 3);
 const timeout = Number(process.env.CD_FRESH_TIMEOUT_MS ?? 300_000);
 const routes = (process.env.CD_FRESH_ROUTES ?? 'auto,relay').split(',');
+const uploadMbps = Number(process.env.CD_FRESH_UPLOAD_MBPS ?? 0);
+assert.ok(Number.isFinite(uploadMbps) && uploadMbps >= 0);
+if (uploadMbps) assert.deepEqual(routes, ['relay'], 'Chromium upload shaping applies only to the relay benchmark');
 const output = resolve(process.env.CD_FRESH_OUTPUT ?? '/tmp/cd-transfer-fresh.json');
 assert.equal(process.env.CD_BENCH_RUNTIME_BUNDLE, undefined, 'fresh runner does not accept historical runtime bundles');
 assert.ok(Number.isSafeInteger(mib) && mib > 0);
@@ -24,9 +27,9 @@ const work = await mkdtemp(join(tmpdir(), 'cd-fresh-'));
 const report = {
   schema: 1, startedAt: new Date().toISOString(), commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
   host: hostname(), cpu: cpus()[0]?.model, load: loadavg(), mib, runs,
-  topology: process.env.CD_VERIFY_URL ? 'two Chromium processes on one Linux host, hosted relay' : 'two Chromium processes and local Worker on one Linux host',
-  method: 'Independent random bytes per MiB. Timer starts before receive code entry and ends after download.saveAs. Full output SHA-256 and size verified outside timing. OS page cache allowed; no fsync durability claim. Auto route must disclose actual WebRTC and relay payload bytes. This is not a physical-phone or WAN benchmark.',
-  rows: []
+  topology: `two Chromium processes on one ${process.platform} host, ${process.env.CD_VERIFY_URL ? 'hosted relay' : 'local Worker'}`,
+  method: 'Timer starts before receive code entry and ends after download.saveAs. Full output SHA-256 and size verified outside timing. OS page cache allowed. Generated inputs use independent random bytes per MiB. Transport counts encoded payload bytes, including replays.',
+  uploadMbps, rows: []
 };
 async function digest(path) {
   const hash = createHash('sha256');
@@ -41,6 +44,12 @@ for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
   report.interrupted = signal;
   void Promise.allSettled(browsers.map(browser => browser.close()));
 });
+if (process.channel) {
+  process.on('message', message => {
+    if (message === 'interrupt') process.emit('SIGTERM');
+  });
+  process.channel.unref();
+}
 try {
   const input = process.env.CD_FRESH_INPUT ? resolve(process.env.CD_FRESH_INPUT) : join(work, 'payload.bin');
   if (!process.env.CD_FRESH_INPUT) {
@@ -92,6 +101,13 @@ try {
         });
       }
       sender = await contexts[0].newPage(); receiver = await contexts[1].newPage();
+      if (uploadMbps) {
+        const session = await contexts[0].newCDPSession(sender);
+        await session.send('Network.enable');
+        await session.send('Network.emulateNetworkConditions', {
+          offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: uploadMbps * 125000
+        });
+      }
       row.networkErrors = [];
       for (const [role, page] of [['sender', sender], ['receiver', receiver]]) page.on('requestfailed', request => {
         row.networkErrors.push({ role, path: new URL(request.url()).pathname.replace(/\/[A-Za-z0-9_-]{22}$/, '/<id>'), error: request.failure()?.errorText });
@@ -100,7 +116,7 @@ try {
       await receiver.locator('#receive-mode-btn').click();
       const ready = performance.now();
       await sender.locator('.workbench:not([inert])').waitFor();
-  await sender.locator('#file-input').setInputFiles(input); await sender.getByLabel('Sharing method').selectOption('code'); await sender.locator('#start-send-btn').click();
+      await sender.locator('#file-input').setInputFiles(input);
       await sender.locator('#sender-code-section:not(.hidden)').waitFor();
       const code = (await sender.locator('#share-code').textContent()).trim(); assert.match(code, /^\d{4,5}$/);
       row.readyMs = performance.now() - ready;
@@ -117,8 +133,9 @@ try {
       row.senderCompleteMs = performance.now() - start;
       row.received = await digest(target); assert.deepEqual(row.received, expected);
       row.transport = await sender.evaluate(() => window.__freshSnapshot());
-      assert.ok(row.transport.relay + row.transport.direct >= expected.bytes, 'missing payload transport evidence');
-      if (route === 'relay') { assert.equal(row.transport.direct, 0); assert.equal(row.transport.relay, expected.bytes); }
+      const encoded = row.transport.compression === 'deflate-v1' ? row.transport.encodedBytes : expected.bytes;
+      assert.ok(Number.isSafeInteger(encoded) && encoded > 0 && row.transport.relay + row.transport.direct >= encoded, 'missing payload transport evidence');
+      if (route === 'relay') { assert.equal(row.transport.direct, 0); assert.equal(row.transport.relay, encoded); }
       row.mibPerSecond = mib / (row.receiveMs / 1000);
       row.ok = true; await rm(target);
     } catch (error) {
@@ -134,7 +151,7 @@ try {
 } catch (error) { report.error = error.message; }
 finally {
   for (const browser of browsers) await browser.close();
-  await worker?.stop(); await rm(work, { recursive: true, force: true });
+  await worker?.stop(); await rm(work, { recursive: true, force: true, maxRetries: 6 });
   report.finishedAt = new Date().toISOString(); await writeFile(output, JSON.stringify(report, null, 2) + '\n');
 }
 if (report.error || report.rows.length !== runs * routes.length || report.rows.some(row => !row.ok)) process.exitCode = 1;

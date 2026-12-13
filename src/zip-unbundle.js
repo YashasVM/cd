@@ -13,6 +13,9 @@ const MAX_COMMENT = 0xffff;
 // Larger directories remain available as a ZIP download instead of using more heap.
 const MAX_DIRECTORY_BYTES = 8 * 1024 * 1024;
 const MAX_ENTRIES = 10_000;
+const LOCAL_HEADER_BYTES = 30;
+const HEADER_WINDOW = 64 * 1024;
+const MAX_HEADER_GAP = 4096;
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
 async function bytesAt(blob, start, length) {
@@ -39,7 +42,11 @@ export async function readBundle(blob) {
   const tail = await bytesAt(blob, blob.size - tailLength, tailLength);
   let endAt = -1;
   for (let index = tailLength - END_BYTES; index >= 0; index -= 1) {
-    if (tail.getUint32(index, true) === END) { endAt = index; break; }
+    // A ZIP comment may itself contain the end signature.
+    if (tail.getUint32(index, true) === END && index + END_BYTES + tail.getUint16(index + 20, true) === tailLength) {
+      endAt = index;
+      break;
+    }
   }
   if (endAt < 0) throw new Error('bundle has no directory');
   let count = tail.getUint16(endAt + 10, true);
@@ -57,7 +64,7 @@ export async function readBundle(blob) {
   }
   if (!Number.isSafeInteger(count) || !Number.isSafeInteger(directorySize) || !Number.isSafeInteger(directoryOffset) || count > MAX_ENTRIES || directorySize > MAX_DIRECTORY_BYTES) throw new Error('bundle directory exceeds automatic extraction limits');
   const directory = await bytesAt(blob, directoryOffset, directorySize);
-  const files = [];
+  const entries = [];
   const seen = new Set();
   let at = 0;
   for (let entry = 0; entry < count; entry += 1) {
@@ -93,11 +100,32 @@ export async function readBundle(blob) {
     if (name.endsWith('/')) continue;
     if (![size, compressed, offset].every(Number.isSafeInteger)) throw new Error('bundle entry is invalid');
     if (method !== 0 || compressed !== size) throw new Error('bundle is compressed');
-    const local = await bytesAt(blob, offset, 30);
-    if (local.getUint32(0, true) !== LOCAL) throw new Error('bundle entry is invalid');
-    const start = offset + 30 + local.getUint16(26, true) + local.getUint16(28, true);
-    if (start + size > directoryOffset) throw new Error('bundle entry is invalid');
-    files.push({ path, size, blob: blob.slice(start, start + size) });
+    if (offset + LOCAL_HEADER_BYTES > directoryOffset) throw new Error('bundle entry is invalid');
+    entries.push({ path, size, offset });
+  }
+
+  // Coalesce nearby local headers on disk. Skip large payloads and preserve
+  // directory order even when entries aren't stored in that order.
+  const files = [];
+  for (let first = 0; first < entries.length;) {
+    const base = entries[first].offset;
+    let end = base + LOCAL_HEADER_BYTES;
+    let next = first + 1;
+    while (next < entries.length) {
+      const offset = entries[next].offset;
+      if (offset < base || offset - end > MAX_HEADER_GAP || offset + LOCAL_HEADER_BYTES - base > HEADER_WINDOW) break;
+      end = Math.max(end, offset + LOCAL_HEADER_BYTES);
+      next++;
+    }
+    const local = await bytesAt(blob, base, end - base);
+    for (; first < next; first++) {
+      const { path, size, offset } = entries[first];
+      const pos = offset - base;
+      if (local.getUint32(pos, true) !== LOCAL) throw new Error('bundle entry is invalid');
+      const start = offset + LOCAL_HEADER_BYTES + local.getUint16(pos + 26, true) + local.getUint16(pos + 28, true);
+      if (start + size > directoryOffset) throw new Error('bundle entry is invalid');
+      files.push({ path, size, blob: blob.slice(start, start + size) });
+    }
   }
   return files;
 }

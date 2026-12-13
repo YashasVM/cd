@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {selectReceiveChunkSize,acceptedSendChunkSize} from './transfer-limits.js';
+import {selectReceiveChunkSize,acceptedTransfer} from './transfer-limits.js';
+const acceptedSendChunkSize = payload => acceptedTransfer(payload).chunkSize;
 const encode=value=>new TextEncoder().encode(JSON.stringify(value));
+test('compression must match an explicit offer and selection', () => {
+ const selection = { chunkSize: 786432, compression: 'deflate-v1' };
+ assert.deepEqual(acceptedTransfer(encode(selection), true), selection);
+ assert.throws(() => acceptedTransfer(encode(selection)), /selection/);
+ assert.throws(() => acceptedTransfer(encode({ ...selection, compression: 'unknown' }), true), /selection/);
+ assert.deepEqual(acceptedTransfer(new Uint8Array(), true), { chunkSize: 262144 });
+});
 test('old senders and receivers retain their original wire chunk sizes',()=>{
  assert.equal(selectReceiveChunkSize({chunkSize:65536}),65536);
  assert.equal(selectReceiveChunkSize({chunkSize:262144}),262144);

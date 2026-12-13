@@ -54,6 +54,48 @@ class LiveContentTest {
         // The digest remains available to the host's durable checkpoint adapter.
         assertEquals(digest, Crypto.hex((whole.clone() as MessageDigest).digest()))
     }
+    @Test fun receiverReportsProgressOnlyWhenAWindowIsDurable() {
+        val size = bytes.size.toLong()
+        val window = 2L * SendProtocol.CHUNK
+        val records = ArrayDeque<Pair<Int, ByteArray>>()
+        for (start in bytes.indices step SendProtocol.CHUNK) {
+            records.add(2 to bytes.copyOfRange(start, minOf(start + SendProtocol.CHUNK, bytes.size)))
+        }
+        records.add(3 to SendProtocol.end(size, digest))
+        val events = mutableListOf<String>()
+        var committed = 0L
+        LiveContent.receive(size, digest, 0, MessageDigest.getInstance("SHA-256"),
+            next = { records.removeFirst() }, write = {},
+            commit = { committed = it; events.add("commit $it") },
+            shouldCommit = { written, previous -> written == size || written - previous >= window },
+            send = { kind, payload ->
+                if (kind == 5) {
+                    assertArrayEquals(counts(committed), payload)
+                    events.add("ack $committed")
+                }
+            },
+            active = {}, progress = { events.add("progress $it") },
+            verifying = {}, publish = { events.add("publish") })
+        assertEquals(listOf(
+            "commit $window", "ack $window", "progress $window",
+            "commit $size", "ack $size", "progress $size", "publish",
+        ), events)
+    }
+
+    @Test fun receiverDoesNotAcknowledgeOrPublishAWindowWhenCommitFails() {
+        val chunk = bytes.copyOf(SendProtocol.CHUNK)
+        val failure = java.io.IOException("Checkpoint write failed")
+        val thrown = assertThrows(java.io.IOException::class.java) {
+            LiveContent.receive(chunk.size.toLong(), Crypto.hex(Crypto.sha(chunk)), 0,
+                MessageDigest.getInstance("SHA-256"), next = { 2 to chunk }, write = {},
+                commit = { throw failure }, shouldCommit = { _, _ -> true },
+                send = { _, _ -> fail("Uncommitted bytes were acknowledged") },
+                active = {}, progress = { fail("Uncommitted bytes were reported") },
+                verifying = {}, publish = { fail("Uncommitted bytes were published") })
+        }
+        assertSame(failure, thrown)
+    }
+
     @Test fun receiverRejectsWrongDigestEvenWhenTerminalCountsMatch() {
         val changed = bytes.clone().also { it[0] = 99 }
         val records = ArrayDeque<Pair<Int, ByteArray>>()

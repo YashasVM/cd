@@ -3,12 +3,20 @@ export function probe({ relayOnly }) {
   window.__fresh = { relay: 0, direct: 0, firstAt: null, lastAt: null, maxGapMs: 0, records: 0, peers: [], sockets: [] };
   const stat = window.__fresh;
   window.__CD_TRANSFER_TEST_OBSERVER__ = snapshot => {
+    if (snapshot.compression) {
+      stat.compression = snapshot.compression;
+      stat.encodedBytes = snapshot.encodedBytes;
+    }
     if (snapshot.window) stat.window = { size: snapshot.window.size, inFlight: snapshot.window.inFlight, minRTT: snapshot.window.minRTT, acknowledged: String(snapshot.window.acknowledged) };
   };
   function sent(bytes, route) {
     if (!bytes) return;
     const now = performance.now();
-    if (stat.lastAt !== null) stat.maxGapMs = Math.max(stat.maxGapMs, now - stat.lastAt);
+    if (stat.lastAt !== null && now - stat.lastAt > stat.maxGapMs) {
+      stat.maxGapMs = now - stat.lastAt;
+      stat.maxGapAfterBytes = stat.direct + stat.relay;
+      stat.gapWindow = stat.window;
+    }
     stat.firstAt ??= now; stat.lastAt = now;
     stat[route] += bytes; stat.records++;
   }

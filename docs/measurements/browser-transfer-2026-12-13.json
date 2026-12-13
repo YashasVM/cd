@@ -1,0 +1,143 @@
+{
+  "base": "c5c9406602d7d54bf2cdc98567acad050c567c8d",
+  "platform": "Windows, two headless Edge processes on one PC with a local Wrangler Worker",
+  "browser": "159.0.4402.55",
+  "timing": "Code entry through download.saveAs, three trials each. Each downloaded size and SHA-256 matched the input. Validation runs outside timing. Payload counts include replay and exclude framing. The log case uses scripts/bench-log-input.mjs and Chromium upload emulation at 10 Mbps. Random data has no bandwidth cap. Separate trials can overlap other machine activity.",
+  "results": [
+    {
+      "name": "JSON logs, 10 Mbps upload",
+      "route": "relay",
+      "bytes": 67108864,
+      "sha256": "07a577b2dbb686c4ef35b98c5c6f55152c4da406af330214b9a26cc190be54e8",
+      "before": {
+        "bundle": "/assets/index-l1raJern.js",
+        "ms": [
+          60736.01,
+          60421.69,
+          60041.2
+        ],
+        "medianMs": 60421.69,
+        "directPayloadBytes": [
+          0,
+          0,
+          0
+        ],
+        "relayPayloadBytes": [
+          67108864,
+          67108864,
+          67108864
+        ]
+      },
+      "after": {
+        "bundle": "/assets/index-DEcpdTQn.js",
+        "ms": [
+          4503.32,
+          4288.77,
+          4266.93
+        ],
+        "medianMs": 4288.77,
+        "directPayloadBytes": [
+          0,
+          0,
+          0
+        ],
+        "relayPayloadBytes": [
+          5774898,
+          5774898,
+          5774898
+        ]
+      },
+      "speedup": 14.088
+    },
+    {
+      "name": "Random, automatic",
+      "route": "auto",
+      "bytes": 67108864,
+      "sha256": "e0ab7033107a990cec3ad164bbf7d72dd819876159792cf3caf37848e2cf7e8a",
+      "before": {
+        "bundle": "/assets/index-l1raJern.js",
+        "ms": [
+          6550.74,
+          4365.86,
+          4191.5
+        ],
+        "medianMs": 4365.86,
+        "directPayloadBytes": [
+          67108864,
+          67108864,
+          67108864
+        ],
+        "relayPayloadBytes": [
+          3932160,
+          0,
+          0
+        ]
+      },
+      "after": {
+        "bundle": "/assets/index-DEcpdTQn.js",
+        "ms": [
+          4616.43,
+          2531.16,
+          2913.91
+        ],
+        "medianMs": 2913.91,
+        "directPayloadBytes": [
+          67108864,
+          67108864,
+          67108864
+        ],
+        "relayPayloadBytes": [
+          0,
+          0,
+          0
+        ]
+      },
+      "speedup": 1.498
+    },
+    {
+      "name": "Random, relay",
+      "route": "relay",
+      "bytes": 67108864,
+      "sha256": "e0ab7033107a990cec3ad164bbf7d72dd819876159792cf3caf37848e2cf7e8a",
+      "before": {
+        "bundle": "/assets/index-l1raJern.js",
+        "ms": [
+          3721.78,
+          3733.86,
+          3710.34
+        ],
+        "medianMs": 3721.78,
+        "directPayloadBytes": [
+          0,
+          0,
+          0
+        ],
+        "relayPayloadBytes": [
+          67108864,
+          67108864,
+          67108864
+        ]
+      },
+      "after": {
+        "bundle": "/assets/index-DEcpdTQn.js",
+        "ms": [
+          3487.06,
+          3476.63,
+          3748.4
+        ],
+        "medianMs": 3487.06,
+        "directPayloadBytes": [
+          0,
+          0,
+          0
+        ],
+        "relayPayloadBytes": [
+          67108864,
+          67108864,
+          67108864
+        ]
+      },
+      "speedup": 1.067
+    }
+  ]
+}

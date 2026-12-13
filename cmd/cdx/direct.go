@@ -372,31 +372,42 @@ func (path *directPath) close() {
 // record's plaintext header: 12 header bytes, the plaintext, a 16-byte tag.
 type recordAssembler struct {
 	version byte
+	header  [headerBytes]byte
+	filled  int
 	buffer  []byte
 }
 
 func (assembler *recordAssembler) push(piece []byte) ([][]byte, error) {
-	assembler.buffer = append(assembler.buffer, piece...)
 	var records [][]byte
-	for len(assembler.buffer) >= headerBytes {
-		header := assembler.buffer[:headerBytes]
-		if header[0] != 'C' || header[1] != 'D' || header[2] != assembler.protocol() {
-			return nil, NewFailure(failureProtocol, "direct connection sent an invalid record", retryNever)
+	for len(piece) > 0 {
+		if assembler.buffer == nil {
+			header := assembler.header[:]
+			n := copy(header[assembler.filled:], piece)
+			assembler.filled += n
+			piece = piece[n:]
+			if assembler.filled < headerBytes {
+				break
+			}
+			if header[0] != 'C' || header[1] != 'D' || header[2] != assembler.protocol() {
+				return nil, NewFailure(failureProtocol, "direct connection sent an invalid record", retryNever)
+			}
+			length := uint64(headerBytes) + uint64(binary.BigEndian.Uint32(header[8:12])) + recordTagBytes
+			if length > maxRecordBytes {
+				return nil, NewFailure(failureProtocol, "direct connection sent an oversized record", retryNever)
+			}
+			// Allocate once per validated record. The consumer owns the completed
+			// buffer, including when the next header arrives in this same piece.
+			assembler.buffer = make([]byte, int(length))
+			copy(assembler.buffer, header)
 		}
-		length := headerBytes + int(binary.BigEndian.Uint32(header[8:12])) + recordTagBytes
-		if length > maxRecordBytes {
-			return nil, NewFailure(failureProtocol, "direct connection sent an oversized record", retryNever)
+		n := copy(assembler.buffer[assembler.filled:], piece)
+		assembler.filled += n
+		piece = piece[n:]
+		if assembler.filled == len(assembler.buffer) {
+			records = append(records, assembler.buffer)
+			assembler.buffer = nil
+			assembler.filled = 0
 		}
-		if len(assembler.buffer) < length {
-			break
-		}
-		record := make([]byte, length)
-		copy(record, assembler.buffer[:length])
-		records = append(records, record)
-		assembler.buffer = assembler.buffer[length:]
-	}
-	if len(assembler.buffer) == 0 {
-		assembler.buffer = nil
 	}
 	return records, nil
 }

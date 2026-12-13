@@ -27,7 +27,9 @@ const report = { schema: 1, startedAt: new Date().toISOString(), commit: execFil
   method: 'All tools receive the same independently generated random file on one Linux host. Browser pages preload; readiness is separate. Receive timing includes receiver startup or code entry through full saved output, without fsync. Full SHA-256 and byte count checked outside timing. OS cache allowed. croc CLI forced to TCP relay; CD CLI forced to WebSocket relay. CD browser auto may use WebRTC. HTTP is an unencrypted ceiling diagnostic, not a secure file-transfer competitor. No WAN or physical-phone claim.' };
 let worker, relay, transit, http;
 function launch(command, args, env = process.env) {
-  const child = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'] }); children.add(child);
+  const stdio = ['ignore', 'pipe', 'pipe'];
+  if (process.platform === 'win32' && command === process.execPath) stdio.push('ipc');
+  const child = spawn(command, args, { env, stdio }); children.add(child);
   const proc = { child, text: '' };
   child.once('error', error => { proc.error = error; });
   for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { proc.text = (proc.text + data).slice(-65536); });

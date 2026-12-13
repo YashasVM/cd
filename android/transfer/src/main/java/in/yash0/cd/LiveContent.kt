@@ -96,8 +96,12 @@ object LiveContent {
             if (kind == 2) {
                 require(data.isNotEmpty() && data.size <= SendProtocol.CHUNK && written + data.size <= size && (data.size == SendProtocol.CHUNK || written + data.size == size)) { "Invalid chunk bounds" }
                 write(data); whole.update(data); written += data.size
-                if (shouldCommit(written, committed)) { commit(written); committed = written; send(5, counts(committed)) }
-                progress(committed)
+                if (shouldCommit(written, committed)) {
+                    commit(written)
+                    committed = written
+                    send(5, counts(committed))
+                    progress(committed)
+                }
             } else {
                 verifying()
                 val expected = SendProtocol.end(size, digest)

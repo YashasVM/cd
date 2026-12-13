@@ -9,7 +9,19 @@ export async function collectBrowserTrial(browser, path, deadlineMs) {
       timer = setTimeout(() => reject(new Error('browser comparison deadline exceeded')), deadlineMs);
     })]);
   } catch (failure) { error = failure; }
-  finally { clearTimeout(timer); await stopChild(browser.child); }
+  finally {
+    clearTimeout(timer);
+    // Windows terminates immediately on kill('SIGTERM'). Give the child a
+    // chance to flush its partial report before falling back to a hard stop.
+    if (browser.child.connected) {
+      browser.child.send('interrupt', () => {});
+      await Promise.race([browser.done.catch(() => {}), new Promise(resolve => {
+        timer = setTimeout(resolve, 3000);
+      })]);
+      clearTimeout(timer);
+    }
+    await stopChild(browser.child);
+  }
   try { results = JSON.parse(await readFile(path, 'utf8')); }
   catch (failure) { error ??= failure; }
   return { code, error, results };

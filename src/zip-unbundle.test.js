@@ -55,6 +55,35 @@ test('readBundle refuses archives it cannot hand out as-is', async () => {
   await assert.rejects(readBundle(new Blob(['not a zip'])));
 });
 
+test('a signature inside a ZIP comment does not hide the real directory', async () => {
+  const blob = await collect(createZipBundle([new File(['ok'], 'note')]).stream());
+  const comment = new Uint8Array(40);
+  comment.set([0x50, 0x4b, 0x05, 0x06]);
+  const archive = new Blob([blob.slice(0, -2), new Uint8Array([comment.length, 0]), comment]);
+  const files = await readBundle(archive);
+  assert.deepEqual(files.map(file => file.path), ['note']);
+});
+
+test('local header reads are batched across small files and skip large payloads', async () => {
+  const files = Array.from({ length: 600 }, (_, i) => new File([String(i).padEnd(256)], String(i)));
+  files.splice(300, 0, new File([new Uint8Array(1_000_000)], 'large'));
+  const archive = await collect(createZipBundle(files).stream());
+  const reads = [];
+  const entries = await readBundle({
+    size: archive.size,
+    slice(start, end) {
+      const part = archive.slice(start, end);
+      const read = part.arrayBuffer.bind(part);
+      part.arrayBuffer = () => { reads.push(part.size); return read(); };
+      return part;
+    }
+  });
+  assert.ok(reads.length <= 8);
+  assert.ok(reads.every(length => length <= 65557));
+  assert.deepEqual(entries.map(entry => entry.path), files.map(file => file.name));
+  for (const i of [0, 299, 301, 600]) assert.equal(await entries[i].blob.text(), await files[i].text());
+});
+
 test('safeEntryPath rejects escapes and control characters', () => {
   assert.equal(safeEntryPath('a/b.txt'), 'a/b.txt');
   assert.equal(safeEntryPath('folder/'), 'folder');

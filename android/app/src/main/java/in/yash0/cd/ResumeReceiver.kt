@@ -79,21 +79,22 @@ class ResumeReceiver(private val context: Context, private val store: Store, pri
             require((writtenOffset == 0L && !stage.exists()) || stage.length() >= writtenOffset) { "Retained file is truncated" }
             val whole = MessageDigest.getInstance("SHA-256")
             if (stage.exists()) FileInputStream(stage).use { input -> var left = writtenOffset; val b = ByteArray(262144); while (left > 0) { val n = input.read(b, 0, minOf(left, b.size.toLong()).toInt()); check(n > 0); whole.update(b, 0, n); left -= n } }
-            fun prefix(): String = if (writtenOffset == 0L) Crypto.hex(Crypto.sha(byteArrayOf())) else try { Crypto.hex((whole.clone() as MessageDigest).digest()) } catch (_: CloneNotSupportedException) {
+            fun prefix(): String = try { Crypto.hex((whole.clone() as MessageDigest).digest()) } catch (_: CloneNotSupportedException) {
                 val d = MessageDigest.getInstance("SHA-256"); FileInputStream(stage).use { input -> var left = writtenOffset; val b = ByteArray(262144); while (left > 0) { val n = input.read(b, 0, minOf(left, b.size.toLong()).toInt()); check(n > 0); d.update(b, 0, n); left -= n } }; Crypto.hex(d.digest())
             }
-            require(prefix() == cp.getString("prefixSha256")) { "Retained prefix failed verification" }
+            val retainedPrefix = if (writtenOffset == 0L) Crypto.hex(Crypto.sha(byteArrayOf())) else prefix()
+            require(retainedPrefix == cp.getString("prefixSha256")) { "Retained prefix failed verification" }
             diagnostic("checkpoint-verified-offset=$writtenOffset")
             RandomAccessFile(stage, "rw").use { output ->
                 output.setLength(writtenOffset); output.seek(writtenOffset)
-                fun persist() {
+                fun persist(prefixSha256: String) {
                     output.fd.sync()
-                    cp.put("offset", writtenOffset).put("prefixSha256", prefix()).put("priorSessionNonce", Crypto.encode(senderNonce))
+                    cp.put("offset", writtenOffset).put("prefixSha256", prefixSha256).put("priorSessionNonce", Crypto.encode(senderNonce))
                     cp.put("mac", checkpointMac(cp, invitation))
                     val out = cpFile.startWrite()
                     try { out.write(cp.toString().toByteArray()); cpFile.finishWrite(out); DurableFiles.directory(context.filesDir); committedOffset = writtenOffset } catch (e: Exception) { cpFile.failWrite(out); throw e }
                 }
-                persist()
+                persist(retainedPrefix)
                 writer.send(4, JSONObject().put("offset", writtenOffset.toString()).put("prefixSha256", cp.getString("prefixSha256")).put("ackEveryBytes", ackPolicy.interval).toString().toByteArray())
                 diagnostic("resume-accepted")
                 if (!localRoute) offer.optJSONObject("direct")?.optString("sdp")?.takeIf { it.isNotEmpty() }?.let { sdp ->
@@ -103,19 +104,19 @@ class ResumeReceiver(private val context: Context, private val store: Store, pri
                 progress(filename, committedOffset, size)
                 LiveContent.receive(size, digest, writtenOffset, whole, ::nextRecord,
                     write = { data -> output.write(data); writtenOffset += data.size },
-                    commit = { persist() },
+                    commit = { persist(prefix()) },
                     shouldCommit = { written, committed -> ackPolicy.commit(written, committed, size) },
                     send = writer::send, active = ::active,
                     progress = { progress(filename, it, size) },
                     verifying = { store.state(task.getString("id"), "verifying") ?: throw UserPausedException() },
                     publish = {
                         writer.stopSignals()
-                        output.fd.sync()
+                        // LiveContent commits all stage bytes before publication.
                         task.put("wholeSha256", digest)
                         publish(task, stage, filename, size)
                         diagnostic("published")
                     },
-                    currentDigest = ::prefix,
+                    currentDigest = { if (writtenOffset == committedOffset) cp.getString("prefixSha256") else prefix() },
                 )
                 runCatching {
                     wire.send(JSONObject().put("type", "complete").put("protocol", "cd-transfer-v2").put("sessionNonce", paired.getString("sessionNonce")).put("receiverNonce", paired.getString("receiverNonce")))

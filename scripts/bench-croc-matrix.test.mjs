@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { median, summarize, cases } from './bench-croc-matrix.mjs';
 function row(tool, value, extra = {}) {
@@ -72,13 +73,14 @@ test('real-task fixtures contain actual source, a readable archive and a mixed f
   const { join } = await import('node:path');
   const root = await mkdtemp(join(tmpdir(), 'cd-real-task-fixtures-'));
   try {
-    execFileSync(process.execPath, [new URL('./bench-real-task-fixtures.mjs', import.meta.url).pathname, root]);
+    const script = fileURLToPath(new URL('./bench-real-task-fixtures.mjs', import.meta.url));
+    execFileSync(process.execPath, [script, root]);
     assert.deepEqual(await readFile(join(root, 'small-file.go')), await readFile(new URL('../cmd/cdx/protocol.go', import.meta.url)));
     const entries = execFileSync('tar', ['-tzf', join(root, 'source-tree.tar.gz')], { encoding: 'utf8' });
     assert.match(entries, /source-tree\/cmd\/cdx\/protocol.go/);
     assert.deepEqual(await readFile(join(root, 'mixed/project-backup.tar.gz')), await readFile(join(root, 'source-tree.tar.gz')));
     assert.equal(JSON.parse(await readFile(join(root, 'tasks.json'), 'utf8')).length, 4);
-    assert.throws(() => execFileSync(process.execPath, [new URL('./bench-real-task-fixtures.mjs', import.meta.url).pathname, root], { stdio: 'pipe' }));
+    assert.throws(() => execFileSync(process.execPath, [script, root], { stdio: 'pipe' }));
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
