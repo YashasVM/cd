@@ -48,6 +48,11 @@ holder process died. `cdx status [code]` prints `<code> <phase> <file>` lines
 (`--json` for objects). `--wait` forces the foreground and `--detach` forces
 the background.
 
+On Windows, if the holder inherits a Job Object that terminates processes
+when the launcher closes it, `cdx send` exits with an error before printing a
+share code. Use `cdx send --wait <path>` in that launcher and keep it running
+until the receiver verifies the file.
+
 Receiving takes the code (a full share link works too), saves the offered
 file, and prints the saved path to stdout (`--json` emits the filename, size,
 and path instead). The sender can be another `cdx send` or a browser on the

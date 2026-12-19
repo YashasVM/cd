@@ -15,6 +15,8 @@ func detachAttributesList() []*syscall.SysProcAttr {
 	return []*syscall.SysProcAttr{detachAttributes()}
 }
 
+func checkHolderIsolation() error { return nil }
+
 func processAlive(pid int) bool {
 	if pid <= 0 {
 		return false

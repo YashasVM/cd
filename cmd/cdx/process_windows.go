@@ -3,13 +3,16 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 const (
 	detachedProcess                = 0x00000008
-	createBreakawayFromJob         = 0x01000000
 	processQueryLimitedInformation = 0x1000
 	stillActive                    = 259
 )
@@ -23,12 +26,34 @@ func detachAttributes() *syscall.SysProcAttr {
 // detachAttributesList returns process-creation attributes to try in order
 // when launching a background holder. Breaking away from a parent Job Object
 // keeps the holder alive when an agent runner or shell closes its job on exit,
-// falling back to standard detachment when breakaway is not permitted.
+// also allowing standard detachment for jobs configured for silent breakaway.
 func detachAttributesList() []*syscall.SysProcAttr {
 	return []*syscall.SysProcAttr{
-		{CreationFlags: detachedProcess | syscall.CREATE_NEW_PROCESS_GROUP | createBreakawayFromJob, HideWindow: true},
+		{CreationFlags: detachedProcess | syscall.CREATE_NEW_PROCESS_GROUP | windows.CREATE_BREAKAWAY_FROM_JOB, HideWindow: true},
 		detachAttributes(),
 	}
+}
+
+var isProcessInJob = windows.NewLazySystemDLL("kernel32.dll").NewProc("IsProcessInJob")
+
+func checkHolderIsolation() error {
+	var inJob int32
+	ok, _, err := isProcessInJob.Call(uintptr(windows.CurrentProcess()), 0, uintptr(unsafe.Pointer(&inJob)))
+	if ok == 0 {
+		return fmt.Errorf("check the background sender's Windows job membership: %w", err)
+	}
+	if inJob != 0 {
+		// Breakaway can leave the holder in an outer job. Check the job the
+		// holder landed in so an outer job without kill-on-close is allowed.
+		var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+		if err := windows.QueryInformationJobObject(0, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits)), nil); err != nil {
+			return fmt.Errorf("check the background sender's Windows job limits: %w", err)
+		}
+		if limits.BasicLimitInformation.LimitFlags&windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE != 0 {
+			return NewFailure(failureLocal, "the background sender is still in a Windows job that can stop it when the launcher exits; use cdx send --wait", retryNever)
+		}
+	}
+	return nil
 }
 
 func processAlive(pid int) bool {

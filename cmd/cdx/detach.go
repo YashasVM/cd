@@ -145,8 +145,11 @@ func runDetachedSend(request sendRequest) int {
 		break
 	}
 	if startErr != nil {
+		_ = logFile.Close()
+		_ = os.Remove(logPath)
 		return fail(fmt.Errorf("start the background sender: %w", startErr))
 	}
+	defer output.Close()
 	line := make(chan string, 1)
 	go func() {
 		value, _ := bufio.NewReader(output).ReadString('\n')
@@ -182,6 +185,7 @@ func runDetachedSend(request sendRequest) int {
 		return fail(NewFailure(failureTimeout, "background sender was not ready within 30s: folder preparation or relay setup took too long; try fewer files or check your network", retrySameRequest))
 	}
 	reason := readHolderFailure(logPath)
+	_ = logFile.Close()
 	_ = os.Remove(logPath)
 	_ = os.Remove(logPath + ".failure.json")
 	return fail(reason)
@@ -202,6 +206,11 @@ func holderFailure(logPath string) string {
 // runHolder is the background half of a detached send. Its stdout is the
 // parent's pipe, used exactly once for the ready line.
 func runHolder(args []string) int {
+	if err := checkHolderIsolation(); err != nil {
+		recordHolderFailure(err)
+		fmt.Fprintln(os.Stderr, "cdx:", err)
+		return 1
+	}
 	request, err := parseSendArgs(args)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, strings.TrimSpace(err.Error()))

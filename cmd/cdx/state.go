@@ -143,7 +143,7 @@ func publishState(dir string, state transferState, migrate bool) error {
 	if state.Acknowledged < previous.Acknowledged || (previous.finished() && state.Phase != previous.Phase) {
 		return NewFailure(failureProtocol, "transfer snapshot would regress recorded progress or terminal state", retryNever)
 	}
-	return os.Rename(temporary.Name(), target)
+	return replaceStateSnapshot(ctx, temporary.Name(), target)
 }
 
 func readStateFile(dir, key string) (transferState, error) {
